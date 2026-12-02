@@ -1,6 +1,6 @@
 # Always-on agents
 
-Six agents that run on your Mac all the time, built on [`@aoa-dev/sdk`](https://github.com/bubbleptr/aoa). Three react as things happen; three run at set times.
+Six agents that run on your Windows PC all the time, built on [`@aoa-dev/sdk`](https://github.com/bubbleptr/aoa). Three react as things happen; three run at set times.
 
 | Agent | When | What it does | What it can't do |
 |---|---|---|---|
@@ -14,29 +14,51 @@ Six agents that run on your Mac all the time, built on [`@aoa-dev/sdk`](https://
 Quiet hours are 22:00–07:00: agents hold anything that can wait and the morning brief passes it on.
 Promotions, social and update emails are skipped before any AI sees them, so newsletters cost nothing.
 
-**Dashboard:** http://127.0.0.1:4777 while it runs. It shows every agent, approval requests with Approve/Deny buttons, a Run now button for each agent, a box to give any agent an instruction, and all messages. It's only reachable from your own Mac.
+**Dashboard:** http://127.0.0.1:4777 while it runs. It shows every agent, approval requests with Approve/Deny buttons, a Run now button for each agent, a box to give any agent an instruction, and all messages. Only your own PC can open it.
 
 Messages also pop up as notifications and are saved to `.aoa/messages.md`.
 
 > These replace the scheduled tasks in your Claude account. Once this is running, pause those in the control panel, or you'll get everything twice.
 
-## Set up (about 20 minutes)
+## Set up on Windows (about 20 minutes)
 
-1. Install Bun: `curl -fsSL https://bun.sh/install | bash`
-2. Get the code: `git clone https://github.com/strategyflow/claude.git && cd claude/agents`, then `bun install` and `cp .env.example .env`
-3. Put your Anthropic API key in `.env` (`ANTHROPIC_API_KEY`).
+Run these in **PowerShell** (Start menu → type "PowerShell").
+
+1. Install Bun, Git and the GitHub CLI:
+   ```powershell
+   powershell -c "irm bun.sh/install.ps1 | iex"
+   winget install --id Git.Git -e
+   winget install --id GitHub.cli -e
+   ```
+   Close and reopen PowerShell afterwards so it finds them.
+2. Get the code and make your settings file:
+   ```powershell
+   cd $HOME
+   git clone https://github.com/strategyflow/claude.git
+   cd claude\agents
+   bun install
+   copy .env.example .env
+   notepad .env
+   ```
+3. In `.env`, put your Anthropic API key in `ANTHROPIC_API_KEY`.
 4. Google, for everything except `coding`:
    1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Gmail API** and **Google Calendar API**.
    2. Under "OAuth consent screen", add yourself as a test user. Under "Credentials", create an OAuth client of type **Desktop app**; put its ID and secret in `.env`.
    3. Run `bun run google-auth`, open the link, sign in, and paste the printed `GOOGLE_REFRESH_TOKEN` line into `.env`.
 5. Slack (optional): a user token (`xoxp-…`) with `search:read`, `im:history`, `im:read`, `users:read` in `SLACK_USER_TOKEN`.
-6. Coding: install the GitHub CLI (`brew install gh`), run `gh auth login`, and set `REPO_DIR` in `.env` to the full path of the `claude` folder you cloned.
-7. Try it in the foreground: `bun start`, then open http://127.0.0.1:4777. Ctrl-C to stop.
-8. Keep it running for good: `./scripts/install-mac.sh`. It starts at login, restarts if it stops, and keeps the Mac awake while plugged in. Undo with `./scripts/install-mac.sh uninstall`.
+6. Coding: run `gh auth login`, then set `REPO_DIR` in `.env` to the full path of the folder you cloned, e.g. `REPO_DIR=C:\Users\you\claude`.
+7. Try it: `bun start`, then open http://127.0.0.1:4777. Press Ctrl-C to stop.
+8. Keep it running for good:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+   ```
+   It starts the agents every time you sign in, starts them again if they stop, and keeps the PC from sleeping while they run (the screen can still turn off). Undo with the same command plus `-Uninstall`.
 
 Any agent whose keys are missing is skipped; the others still run.
 
-**Your Mac has to be on.** A closed laptop lid still sleeps unless an external display and power are connected. While it's asleep nothing runs; when it wakes, the agents catch up on what arrived meanwhile.
+**Your PC has to be on and signed in.** While it's asleep, shut down or signed out, nothing runs; when it's back, the agents catch up on email and issues that arrived meanwhile (meetings that already happened get no prep). Notifications appear in the Windows notification centre.
+
+On a Mac or Linux the same app works: use `scripts/install-mac.sh` on a Mac, or a systemd service on Linux.
 
 ## From the terminal
 
@@ -56,7 +78,7 @@ Reading, drafting and common git/gh/test commands run on their own. Anything els
 
 - **Times** of the timed agents: `JOBS` in `src/wiring.ts`. **How often** the always-on ones check: `WATCH`.
 - **What an agent does**: its instructions in `src/prompts.ts`.
-- Restart afterwards: `./scripts/install-mac.sh` again (or Ctrl-C and `bun start`).
+- Restart afterwards: run the install command again (or Ctrl-C and `bun start`).
 
 ## Develop
 

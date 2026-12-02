@@ -206,3 +206,35 @@ test("dashboard: shows agents, runs one, refuses changes without its header or f
   srv.stop(true);
   w.host.close();
 });
+
+describe("Windows", () => {
+  test("commands run in PowerShell on Windows and bash elsewhere", async () => {
+    const { shellArgv } = await import("../src/coding.ts");
+    expect(shellArgv("git status", "win32")).toEqual(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "git status"]);
+    expect(shellArgv("git status", "linux")).toEqual(["bash", "-lc", "git status"]);
+  });
+  test("PowerShell bracket expressions are never allowed without asking", () => {
+    for (const c of ["git status (Remove-Item -Recurse src)", "git log {rm x}", "gh issue view 3 @(1)"]) expect(decide(c)).not.toBe("allow");
+    expect(decide('git commit -m "Fix login (#3)"')).toBe("allow");
+  });
+  test("notifications pass the text as environment variables, never inside the script", async () => {
+    const { notifyCommand } = await import("../src/channel.ts");
+    const c = notifyCommand("triage", "'; Remove-Item C:\\ -Recurse; '", "win32")!;
+    expect(c.argv.join(" ")).not.toContain("Remove-Item");
+    expect(c.env.AGENT_BODY).toContain("Remove-Item");
+    expect(notifyCommand("t", "b", "linux", () => false)).toBeNull();
+  });
+  test("keep-awake waits on this process", async () => {
+    const { awakeArgv } = await import("../src/awake.ts");
+    expect(awakeArgv("win32", 1234)!.at(-1)).toContain("Wait-Process -Id 1234");
+    expect(awakeArgv("darwin", 1234)).toEqual(["caffeinate", "-is", "-w", "1234"]);
+    expect(awakeArgv("linux", 1234)).toBeNull();
+  });
+});
+
+test("repo paths can't escape the repo", async () => {
+  const { inside } = await import("../src/coding.ts");
+  const repo = mkdtempSync(join(tmpdir(), "repo-"));
+  expect(await inside(repo, "src/a.ts")).toBe(join(repo, "src/a.ts"));
+  for (const p of ["../x", "/etc/passwd", ".git/config", ".GIT/config"]) await expect(inside(repo, p)).rejects.toThrow();
+});

@@ -10,12 +10,14 @@ export async function inside(root: string, p: string): Promise<string> {
   if (isAbsolute(p)) throw new Error("use a path relative to the repo");
   const full = resolve(root, p);
   const rel = relative(root, full);
-  if (rel.startsWith("..") || rel.split(/[\\/]/)[0] === ".git") throw new Error(`path outside the repo: ${p}`);
+  // On Windows a path on another drive comes back absolute, so that counts as outside too.
+  if (rel.startsWith("..") || isAbsolute(rel) || rel.split(/[\\/]/)[0]?.toLowerCase() === ".git") throw new Error(`path outside the repo: ${p}`);
   let probe = full;
   for (;;) {
     try {
       const real = await realpath(probe);
-      if (relative(await realpath(root), real).startsWith("..")) throw new Error(`path outside the repo: ${p}`);
+      const r = relative(await realpath(root), real);
+      if (r.startsWith("..") || isAbsolute(r)) throw new Error(`path outside the repo: ${p}`);
       return full;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
@@ -70,11 +72,16 @@ export function codingTools(root: string): ToolDef[] {
       schema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
       risk: "high",
       async execute(a) {
-        const r = await sh(root, ["bash", "-lc", str(obj(a).command)], 10 * 60_000);
+        const r = await sh(root, shellArgv(str(obj(a).command)), 10 * 60_000);
         return { exitCode: r.code, output: r.out.length > 20000 ? `…${r.out.slice(-20000)}` : r.out };
       },
     },
   ];
+}
+
+/** The command line that runs `command` in this platform's shell: PowerShell on Windows, bash elsewhere. */
+export function shellArgv(command: string, platform: string = process.platform): string[] {
+  return platform === "win32" ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command] : ["bash", "-lc", command];
 }
 
 async function sh(cwd: string, argv: string[], timeout = 60_000) {
@@ -111,7 +118,8 @@ export const commandRules: Rule[] = [
     match(call) {
       if (call.tool !== "run") return null;
       const c = str(obj(call.args).command).trim();
-      if (/[;&|`$<>\n\\]/.test(c.replace(/"[^"$`\\]*"|'[^']*'/g, '""'))) return null;
+      // Shell chaining, pipes, redirects, substitution, and (for PowerShell) bracketed expressions all go to the user.
+      if (/[;&|`$<>(){}\n\\]/.test(c.replace(/"[^"$`\\]*"|'[^']*'/g, '""'))) return null;
       return SAFE.some((re) => re.test(c)) ? "allow" : null;
     },
   },

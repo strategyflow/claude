@@ -1,6 +1,7 @@
 import { JOBS, WATCH, wire } from "./wiring.ts";
 import { DAY_MS, londonToday, londonWeekday } from "./time.ts";
 import { serveDashboard } from "./web.ts";
+import { keepAwake } from "./awake.ts";
 
 const log = (l: string) => console.log(`${new Date().toISOString()} ${l}`);
 const w = wire(process.env, { log });
@@ -30,6 +31,8 @@ for (const j of JOBS) {
 for (const [name, ms] of Object.entries(WATCH)) if (w.agents[name]) log(`${name}: always on, checks every ${ms / 1000}s`);
 
 w.host.start();
+const release = keepAwake();
+if (release) log("Keeping this computer awake while the agents run.");
 const port = Number(process.env.DASHBOARD_PORT || 4777);
 const web = serveDashboard(w, port);
 log(`Running ${Object.keys(w.agents).join(", ")}. Dashboard: http://127.0.0.1:${web.port}  Messages also go to ${w.messagesFile}.`);
@@ -37,6 +40,7 @@ log(`Running ${Object.keys(w.agents).join(", ")}. Dashboard: http://127.0.0.1:${
 const stop = async () => {
   log("stopping…");
   web.stop();
+  release?.();
   await w.host.stop();
   w.host.close();
   process.exit(0);
