@@ -63,10 +63,10 @@ const scripted = (tool: string, args: unknown): LoopComplete => async ({ message
   return { text: "done" };
 };
 
-async function drive(w: ReturnType<typeof wire>, name: string, steps = 6) {
+async function drive(w: ReturnType<typeof wire>, name: string, steps = 6, wait = 2100) {
   const a = w.agents[name]!;
   for (let i = 0; i < steps; i++) {
-    await Bun.sleep(2100); // the default debounce
+    await Bun.sleep(wait); // the debounce
     await a.step.worker();
     await a.step.dispatcher();
   }
@@ -83,9 +83,9 @@ test("triage agent runs end to end: Gmail search, notify, message lands in messa
   }) as typeof fetch;
   const w = wire(
     { DATA_DIR: dir, GOOGLE_CLIENT_ID: "x", GOOGLE_CLIENT_SECRET: "y", GOOGLE_REFRESH_TOKEN: "z" },
-    { complete: scripted("gmail_search", { query: "in:inbox newer_than:1d" }), fetch: fakeFetch },
+    { complete: scripted("gmail_search", { query: "in:inbox newer_than:1d" }), fetch: fakeFetch, triageDebounceMs: 2000 },
   );
-  expect(Object.keys(w.agents).sort()).toEqual(["brief", "triage"]);
+  expect(Object.keys(w.agents).sort()).toEqual(["brief", "followup", "prep", "triage", "weekly"]);
   w.agents.triage!.append({ source: "user_message", dedupeKey: "1", payload: { job: "triage:manual" }, trusted: true });
   await drive(w, "triage", 3);
   const md = readFileSync(join(dir, "messages.md"), "utf8");
@@ -112,5 +112,97 @@ test("missing credentials leave agents out instead of crashing", () => {
   expect(Object.keys(w.agents)).toEqual([]);
   expect(w.skipped[0]).toContain("ANTHROPIC_API_KEY");
   expect(existsSync(w.messagesFile)).toBe(false);
+  w.host.close();
+});
+
+describe("watchers", () => {
+  const meta = (id: string, at: number, subject: string) =>
+    Response.json({ id, threadId: `t-${id}`, internalDate: String(at * 1000), snippet: subject, payload: { headers: [{ name: "From", value: "Ana <ana@example.com>" }, { name: "Subject", value: subject }] } });
+
+  test("gmail: first poll starts from now, later polls return new mail once each", async () => {
+    let clock = 1_000_000;
+    const queries: string[] = [];
+    const f = (async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.includes("oauth2")) return Response.json({ access_token: "t", expires_in: 3600 });
+      if (u.includes("/messages?")) {
+        queries.push(decodeURIComponent(u));
+        return Response.json({ messages: [{ id: "a" }, { id: "b" }] });
+      }
+      if (u.includes("/messages/a")) return meta("a", 1_000_050, "Invoice");
+      if (u.includes("/messages/b")) return meta("b", 999_000, "Old one");
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    const { gmailWatch } = await import("../src/watchers.ts");
+    const { googleClient } = await import("../src/google.ts");
+    const poll = gmailWatch(googleClient({ clientId: "x", clientSecret: "y", refreshToken: "z" }, f), { now: () => clock * 1000 });
+    const first = await poll(null);
+    expect(first.events).toHaveLength(0);
+    expect(first.cursor).toBe("1000000");
+    const second = await poll(first.cursor);
+    expect(queries.at(-1)).toContain("q=in:inbox+category:primary+after:1000000");
+    expect(second.events.map((e) => e.dedupeKey)).toEqual(["a"]);
+    expect(second.events[0]!.trusted).toBe(false);
+    expect(second.cursor).toBe("1000050");
+  });
+
+  test("github: labelled open issues become one thread each, pull requests are skipped", async () => {
+    const { githubWatch } = await import("../src/watchers.ts");
+    const poll = githubWatch("o/r", async () =>
+      JSON.stringify([{ number: 3, title: "Add login", body: "x", html_url: "u" }, { number: 4, title: "PR", body: "", html_url: "u", pull_request: {} }]),
+    );
+    const r = await poll(null);
+    expect(r.events.map((e) => e.thread)).toEqual(["github:o/r#3"]);
+  });
+
+  test("calendar: only meetings with others, starting 15–45 minutes out", async () => {
+    const now = Date.UTC(2026, 11, 3, 9, 0);
+    const at = (min: number) => new Date(now + min * 60_000).toISOString();
+    const f = (async (url: string | URL | Request) => {
+      if (String(url).includes("oauth2")) return Response.json({ access_token: "t", expires_in: 3600 });
+      return Response.json({
+        items: [
+          { id: "1", summary: "Ana sync", start: { dateTime: at(30) }, attendees: [{ email: "me@x", self: true }, { email: "ana@x" }] },
+          { id: "2", summary: "Focus", start: { dateTime: at(30) }, attendees: [{ email: "me@x", self: true }] },
+          { id: "3", summary: "Declined", start: { dateTime: at(30) }, attendees: [{ email: "me@x", self: true, responseStatus: "declined" }, { email: "b@x" }] },
+          { id: "4", summary: "Holiday", start: { date: "2026-12-03" } },
+        ],
+      });
+    }) as typeof fetch;
+    const { calendarWatch } = await import("../src/watchers.ts");
+    const { googleClient } = await import("../src/google.ts");
+    const r = await calendarWatch(googleClient({ clientId: "x", clientSecret: "y", refreshToken: "z" }, f), { now: () => now })(null);
+    expect(r.events.map((e) => (e.payload as { title: string }).title)).toEqual(["Ana sync"]);
+  });
+});
+
+test("coding agent wakes on a labelled issue by itself and messages back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agents-"));
+  const repo = mkdtempSync(join(tmpdir(), "repo-"));
+  const gh = async () => JSON.stringify([{ number: 9, title: "Fix typo", body: "README typo", html_url: "u" }]);
+  const w = wire({ DATA_DIR: dir, REPO_DIR: repo }, { complete: scripted("uk_now", {}), gh });
+  const a = w.agents.coding!;
+  expect((await a.step.poller()).accepted).toBe(1);
+  expect((await a.step.poller()).accepted).toBe(0); // the same issue is not picked up twice
+  await drive(w, "coding", 2);
+  expect(readFileSync(join(dir, "messages.md"), "utf8")).toContain("coding · message");
+  w.host.close();
+}, 20_000);
+
+test("dashboard: shows agents, runs one, refuses changes without its header or from another host", async () => {
+  const { serveDashboard } = await import("../src/web.ts");
+  const dir = mkdtempSync(join(tmpdir(), "agents-"));
+  const w = wire({ DATA_DIR: dir, REPO_DIR: mkdtempSync(join(tmpdir(), "repo-")) }, { complete: scripted("uk_now", {}), gh: async () => "[]" });
+  const srv = serveDashboard(w, 0);
+  const base = `http://127.0.0.1:${srv.port}`;
+  expect(await (await fetch(base)).text()).toContain("Your agents");
+  const s = (await (await fetch(`${base}/api/state`)).json()) as { agents: { name: string }[] };
+  expect(s.agents.map((a) => a.name)).toEqual(["coding"]);
+  expect((await fetch(`${base}/api/run`, { method: "POST", body: JSON.stringify({ agent: "coding" }) })).status).toBe(404);
+  expect((await fetch(`${base}/api/state`, { headers: { host: "evil.example" } })).status).toBe(403);
+  const ok = await fetch(`${base}/api/run`, { method: "POST", headers: { "x-agents": "1", "content-type": "application/json" }, body: JSON.stringify({ agent: "coding" }) });
+  expect(ok.status).toBe(200);
+  expect(w.agents.coding!.read.events().some((e) => e.source === "user_message")).toBe(true);
+  srv.stop(true);
   w.host.close();
 });
