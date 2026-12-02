@@ -46,7 +46,12 @@ Run these in **PowerShell** (Start menu → type "PowerShell").
    2. Under "OAuth consent screen", add yourself as a test user. Under "Credentials", create an OAuth client of type **Desktop app**; put its ID and secret in `.env`.
    3. Run `bun run google-auth`, open the link, sign in, and paste the printed `GOOGLE_REFRESH_TOKEN` line into `.env`.
 5. Slack (optional): a user token (`xoxp-…`) with `search:read`, `im:history`, `im:read`, `users:read` in `SLACK_USER_TOKEN`.
-6. Coding: run `gh auth login`, then set `REPO_DIR` in `.env` to the full path of the folder you cloned, e.g. `REPO_DIR=C:\Users\you\claude`.
+6. Coding: run `gh auth login`, then make a **second** copy of the repo just for the coding agent (it switches branches there, so it must not be the folder the app runs from):
+   ```powershell
+   cd $HOME
+   git clone https://github.com/strategyflow/claude.git claude-work
+   ```
+   and set `REPO_DIR` in `.env` to it, e.g. `REPO_DIR=C:\Users\you\claude-work`.
 7. Try it: `bun start`, then open http://127.0.0.1:4777. Press Ctrl-C to stop.
 8. Keep it running for good:
    ```powershell
